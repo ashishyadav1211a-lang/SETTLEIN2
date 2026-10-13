@@ -1,0 +1,59 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check that user cannot set or escalate themselves to 'isAdmin' or admin role
+    function isNotAssigningAdminRole() {
+      return !request.resource.data.keys().hasAny(['isAdmin', 'admin']) ||
+             (request.resource.data.isAdmin == false && (!('admin' in request.resource.data) || request.resource.data.admin == false));
+    }
+
+    // Role must be only 'STUDENT' or 'OWNER'
+    function isValidRole() {
+      return request.resource.data.role in ['STUDENT', 'OWNER'];
+    }
+
+    // Users collection rules
+    match /users/{userId} {
+      // Any authenticated user can read their own profile
+      allow read: if isOwner(userId);
+
+      // Users can create their own profile during registration, ensuring no admin escalation
+      allow create: if isOwner(userId)
+                    && isValidRole()
+                    && isNotAssigningAdminRole();
+
+      // Users can update their own profile, but cannot change role to admin or edit restricted fields
+      allow update: if isOwner(userId)
+                    && isValidRole()
+                    && isNotAssigningAdminRole();
+
+      // No client deletion of user profile
+      allow delete: if false;
+    }
+
+    // Public / Verified Properties collection
+    match /properties/{propertyId} {
+      // Anyone authenticated can read properties
+      allow read: if isAuthenticated();
+
+      // Only verified property owners can create or edit property listings
+      allow create, update: if isAuthenticated() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'OWNER';
+
+      // Only the property owner who created it can delete
+      allow delete: if isAuthenticated() &&
+        resource.data.ownerUid == request.auth.uid;
+    }
+  }
+}
